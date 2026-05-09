@@ -1,5 +1,7 @@
+# main.py
+
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 import subprocess
 import requests
 import json
@@ -9,822 +11,510 @@ import time
 import re
 import threading
 import yt_dlp
+import sys
+
+from config import *
 
 # =========================
-# CONFIG
+# VARIABLES GLOBALES
 # =========================
-
-API_KEY = "c01dg2976j"
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-# Variable global para almacenar la carpeta seleccionada
 carpeta_seleccionada = None
-
-FPCALC_WINDOWS = os.path.join(
-    BASE_DIR,
-    "fpcalc.exe"
-)
-
-HEADERS = {
-    "User-Agent": "MusicIdentifier/1.0"
-}
-
-# Base de datos de géneros y artistas populares
-GENEROS_ARTISTAS = {
-    "Rock": ["The Beatles", "Pink Floyd", "Led Zeppelin", "Queen", "The Rolling Stones", "David Bowie", "The Who", "Aerosmith", "AC/DC", "Guns N' Roses"],
-    "Metal": ["Metallica", "Black Sabbath", "Iron Maiden", "Slayer", "Pantera", "Megadeth", "Judas Priest", "Deep Purple", "Motorhead", "Slipknot"],
-    "Pop": ["Michael Jackson", "The Weeknd", "Billie Eilish", "Taylor Swift", "Ariana Grande", "Ed Sheeran", "Dua Lipa", "Katy Perry", "Lady Gaga", "Britney Spears"],
-    "Hip Hop": ["Kendrick Lamar", "Eminem", "Jay-Z", "Tupac", "Biggie Smalls", "Nas", "Dr. Dre", "Lil Wayne", "50 Cent", "Snoop Dogg"],
-    "Jazz": ["Miles Davis", "John Coltrane", "Ella Fitzgerald", "Duke Ellington", "Charlie Parker", "Billie Holiday", "Thelonious Monk", "Chet Baker", "Bill Evans", "Herbie Hancock"],
-    "Blues": ["B.B. King", "Muddy Waters", "Howlin' Wolf", "Robert Johnson", "John Lee Hooker", "Bessie Smith", "Buddy Guy", "Albert King", "Son House", "Blind Willie McTell"],
-    "Country": ["Johnny Cash", "Dolly Parton", "Willie Nelson", "Hank Williams", "George Strait", "Patsy Cline", "Waylon Jennings", "Loretta Lynn", "Garth Brooks", "Shania Twain"],
-    "Electronic": ["Daft Punk", "Deadmau5", "Skrillex", "David Guetta", "Avicii", "Calvin Harris", "The Prodigy", "Chemical Brothers", "Tiësto", "Eric Prydz"],
-    "R&B": ["Usher", "Bryson Tiller", "Aaliyah", "Boyz II Men", "Usher", "H.E.R.", "SZA", "The Weeknd", "Frank Ocean", "Anderson .Paak"],
-    "Latin": ["Bad Bunny", "J Balvin", "Daddy Yankee", "Shakira", "Ricky Martin", "Marc Anthony", "Juan Luis Guerra", "Wisin y Yandel", "Rauw Alejandro", "Myke Towers"],
-    "Reggae": ["Bob Marley", "Peter Tosh", "Burning Spear", "Jimmy Cliff", "Gregory Isaacs", "Toots and the Maytals", "Barrington Levy", "Buju Banton", "Chronixx", "Protoje"],
-    "Indie": ["Arctic Monkeys", "The Strokes", "Neutral Milk Hotel", "Pavement", "Modest Mouse", "Radiohead", "The Smiths", "Joy Division", "Vampire Weekend", "Mac DeMarco"],
-    "Soul": ["Aretha Franklin", "Marvin Gaye", "Sam Cooke", "Otis Redding", "Ray Charles", "Stevie Wonder", "Anita Baker", "Luther Vandross", "Amy Winehouse", "Jill Scott"],
-    "Gospel": ["Mahalia Jackson", "James Cleveland", "Kirk Franklin", "CeCe Winans", "Yolanda Adams", "Donnie McClurkin", "BeBe & CeCe Winans", "Tye Tribbett", "Tasha Cobbs Leonard", "Vickie Winans"],
-    "Clásica": ["Ludwig van Beethoven", "Wolfgang Amadeus Mozart", "Johann Sebastian Bach", "Frédéric Chopin", "Pyotr Ilyich Tchaikovsky", "Gioachino Rossini", "Giuseppe Verdi", "Richard Wagner", "Antonio Vivaldi", "Edvard Grieg"],
-    "Dance": ["Dua Lipa", "The Chainsmokers", "Diplo", "Calvin Harris", "Marshmello", "David Guetta", "Robin Schulz", "Zedd", "Kygo", "Steve Aoki"],
-}
+descarga_cancelada = False
 
 # =========================
-# FUNCIONES
+# FUNCIONES DE UTILIDAD
 # =========================
 
 def sanitizar_nombre_archivo(nombre):
-    # Reemplazar caracteres inválidos para nombres de archivos en Windows
     nombre = re.sub(r'[<>:"/\\|?*]', '', nombre)
-    # Limitar longitud si es necesario (Windows tiene límite de 255 caracteres)
     return nombre[:255].strip()
 
 def obtener_fpcalc():
+    """
+    Retorna la ruta al ejecutable fpcalc.
+    En Linux busca 'fpcalc' en el PATH; también intenta en el directorio del script.
+    En Windows busca 'fpcalc.exe' en el directorio del script y luego en el PATH.
+    """
     sistema = platform.system()
+    base_dir = os.path.dirname(os.path.abspath(__file__))
 
     if sistema == "Windows":
-        return FPCALC_WINDOWS
+        posibles = [
+            os.path.join(base_dir, "fpcalc.exe"),
+            "fpcalc.exe"
+        ]
+    else:  # Linux, Darwin, etc.
+        posibles = [
+            os.path.join(base_dir, "fpcalc"),   # por si hay un binario en la raíz
+            "fpcalc"
+        ]
 
-    return "fpcalc"
+    for p in posibles:
+        if os.path.isfile(p) or (sistema != "Windows" and subprocess.run(["which", p], capture_output=True).returncode == 0):
+            return p
 
+    # Si no se encuentra, mostrar mensaje útil
+    error_msg = (
+        "No se encontró fpcalc.\n"
+        "En Linux instálalo con: sudo pacman -S chromaprint  (Arch)\n"
+        "                o: sudo apt install chromaprint   (Debian/Ubuntu)\n"
+        "En Windows asegúrate de que fpcalc.exe esté en la misma carpeta del programa."
+    )
+    raise Exception(error_msg)
 
 def generar_fingerprint(archivo):
-    fpcalc = obtener_fpcalc()
-
-    comando = [
-        fpcalc,
-        "-json",
-        archivo
-    ]
-
-    resultado = subprocess.run(
-        comando,
-        capture_output=True,
-        text=True
-    )
-
+    comando = [obtener_fpcalc(), "-json", archivo]
+    resultado = subprocess.run(comando, capture_output=True, text=True)
     if resultado.returncode != 0:
         raise Exception(resultado.stderr)
-
     datos = json.loads(resultado.stdout)
-
     duration = int(datos["duration"])
     fingerprint = datos["fingerprint"]
-
-    if duration <= 0:
-        raise Exception("Duración inválida")
-
-    if not fingerprint:
-        raise Exception("Fingerprint vacío")
-
     return duration, fingerprint
-
 
 def buscar_acoustid(archivo):
     duration, fingerprint = generar_fingerprint(archivo)
-
-    url = "https://api.acoustid.org/v2/lookup"
-
-    parametros = {
-        "client": API_KEY,
-        "duration": duration,
-        "fingerprint": fingerprint,
-        "meta": "recordings"
-    }
-
     respuesta = requests.get(
-        url,
-        params=parametros,
+        "https://api.acoustid.org/v2/lookup",
+        params={
+            "client": API_KEY,
+            "duration": duration,
+            "fingerprint": fingerprint,
+            "meta": "recordings"
+        },
         headers=HEADERS
     )
-
     datos = respuesta.json()
-
-    if datos["status"] != "ok":
-        raise Exception("Error en AcoustID")
-
     resultados = datos.get("results", [])
-
     if not resultados:
         return None
-
     mejor = resultados[0]
-
-    score = mejor.get("score", 0)
-
     recordings = mejor.get("recordings", [])
-
     if not recordings:
-        return {
-            "score": score,
-            "recording_id": None
-        }
-
-    recording_id = recordings[0]["id"]
-
-    return {
-        "score": score,
-        "recording_id": recording_id
-    }
-
+        return None
+    return recordings[0]["id"]
 
 def buscar_musicbrainz(recording_id):
-    url = f"https://musicbrainz.org/ws/2/recording/{recording_id}"
-
-    parametros = {
-        "fmt": "json",
-        "inc": "artists+releases"
-    }
-
     respuesta = requests.get(
-        url,
-        params=parametros,
+        f"https://musicbrainz.org/ws/2/recording/{recording_id}",
+        params={"fmt": "json", "inc": "artists+releases"},
         headers=HEADERS
     )
-
     datos = respuesta.json()
-
-    titulo = datos.get(
-        "title",
-        "Desconocido"
-    )
-
-    duracion_ms = datos.get(
-        "length",
-        0
-    )
-
-    duracion_seg = int(duracion_ms / 1000)
-
-    artistas_data = datos.get(
-        "artist-credit",
-        []
-    )
-
     artistas = []
-
-    for artista in artistas_data:
-
+    for artista in datos.get("artist-credit", []):
         if isinstance(artista, dict):
-
-            nombre = artista.get(
-                "name",
-                ""
-            )
-
+            nombre = artista.get("name", "")
             if nombre:
                 artistas.append(nombre)
-
-    artistas_texto = ", ".join(artistas)
-
     return {
-        "titulo": titulo,
-        "artistas": artistas_texto,
-        "duracion": duracion_seg
+        "titulo": datos.get("title", "Desconocido"),
+        "artistas": ", ".join(artistas)
     }
 
+def obtener_top_artistas(genero):
+    try:
+        respuesta = requests.get(
+            "https://ws.audioscrobbler.com/2.0/",
+            params={
+                "method": "tag.gettopartists",
+                "tag": genero,
+                "api_key": LASTFM_API_KEY,
+                "format": "json",
+                "limit": 10
+            },
+            timeout=10
+        )
+        datos = respuesta.json()
+        artistas = [artista["name"] for artista in datos["topartists"]["artist"]]
+        return artistas
+    except:
+        return []
+
+# =========================
+# FUNCIONES DE INTERFAZ
+# =========================
 
 def seleccionar_carpeta():
     global carpeta_seleccionada
-    
-    carpeta = filedialog.askdirectory(
-        title="Seleccionar carpeta con canciones"
-    )
-
+    carpeta = filedialog.askdirectory()
     if not carpeta:
         return
-    
     carpeta_seleccionada = carpeta
-    
-    # Actualizar el label con la ruta actual
-    ruta_label.config(text=f"Carpeta seleccionada: {carpeta}")
-    
-    # Habilitar botones
+    ruta_label.config(text=f"Carpeta seleccionada:\n{carpeta}")
     boton_renombrar.config(state=tk.NORMAL)
     boton_descargar.config(state=tk.NORMAL)
-    
-    # Limpiar resultados anteriores
     resultado_texto.delete("1.0", tk.END)
-    resultado_texto.insert(tk.END, "Carpeta seleccionada. Usa los botones para renombrar o descargar música.\n")
-
 
 def renombrar_canciones():
     global carpeta_seleccionada
-    
     if not carpeta_seleccionada:
-        messagebox.showerror("Error", "No hay carpeta seleccionada")
+        messagebox.showerror("Error", "Selecciona una carpeta")
         return
-    
-    carpeta = carpeta_seleccionada
-    
     resultado_texto.delete("1.0", tk.END)
-    resultado_texto.insert(tk.END, "Analizando canciones en la carpeta...\n")
-    
-    # Extensiones de audio soportadas
-    extensiones_audio = ('.mp3', '.wav', '.flac', '.m4a', '.ogg')
-    
-    # Obtener lista de archivos de audio en la carpeta
-    archivos_audio = [
-        os.path.join(carpeta, f) for f in os.listdir(carpeta)
-        if os.path.isfile(os.path.join(carpeta, f)) and f.lower().endswith(extensiones_audio)
-    ]
-    
-    if not archivos_audio:
-        resultado_texto.insert(tk.END, "No se encontraron archivos de audio en la carpeta seleccionada.\n")
+
+    # Verificar que fpcalc está disponible antes de empezar
+    try:
+        obtener_fpcalc()
+    except Exception as e:
+        resultado_texto.insert(tk.END, f"ERROR: {str(e)}\n")
         return
-    
-    resultados = []
-    
-    for archivo in archivos_audio:
+
+    extensiones_audio = (".mp3", ".wav", ".flac", ".m4a", ".ogg")
+    archivos = [
+        os.path.join(carpeta_seleccionada, f)
+        for f in os.listdir(carpeta_seleccionada)
+        if os.path.isfile(os.path.join(carpeta_seleccionada, f))
+        and f.lower().endswith(extensiones_audio)
+    ]
+    if not archivos:
+        resultado_texto.insert(tk.END, "No hay archivos de audio en la carpeta.\n")
+        return
+
+    for archivo in archivos:
         try:
-            resultado = buscar_acoustid(archivo)
-            
-            if not resultado:
-                resultados.append({
-                    "archivo_original": os.path.basename(archivo),
-                    "archivo_renombrado": "No renombrado (sin coincidencia)",
-                    "titulo": "No se encontró coincidencia",
-                    "artistas": "",
-                    "duracion": ""
-                })
-                continue
-            
-            recording_id = resultado["recording_id"]
-            score = resultado["score"]
-            
+            recording_id = buscar_acoustid(archivo)
             if not recording_id:
-                resultados.append({
-                    "archivo_original": os.path.basename(archivo),
-                    "archivo_renombrado": "No renombrado (sin metadata)",
-                    "titulo": "Coincidencia encontrada pero sin metadata",
-                    "artistas": "",
-                    "duracion": ""
-                })
+                resultado_texto.insert(tk.END, f"No encontrado: {os.path.basename(archivo)}\n")
                 continue
-            
             metadata = buscar_musicbrainz(recording_id)
-            
-            # Renombrar archivo
-            nombre_base, extension = os.path.splitext(os.path.basename(archivo))
-            nuevo_nombre = f"{metadata['titulo']} - {metadata['artistas']}{extension}"
-            nuevo_nombre = sanitizar_nombre_archivo(nuevo_nombre)
-            nuevo_path = os.path.join(carpeta, nuevo_nombre)
-            
-            # Evitar conflictos de nombres
+            _, ext = os.path.splitext(archivo)
+            nuevo_nombre = sanitizar_nombre_archivo(f"{metadata['titulo']} - {metadata['artistas']}{ext}")
+            nuevo_path = os.path.join(carpeta_seleccionada, nuevo_nombre)
             contador = 1
             while os.path.exists(nuevo_path):
-                nuevo_nombre_sin_ext = os.path.splitext(nuevo_nombre)[0]
-                nuevo_nombre = f"{nuevo_nombre_sin_ext} ({contador}){extension}"
-                nuevo_path = os.path.join(carpeta, nuevo_nombre)
+                nombre_sin_ext = os.path.splitext(nuevo_nombre)[0]
+                nuevo_nombre = f"{nombre_sin_ext} ({contador}){ext}"
+                nuevo_path = os.path.join(carpeta_seleccionada, nuevo_nombre)
                 contador += 1
-            
-            try:
-                os.rename(archivo, nuevo_path)
-                archivo_renombrado = nuevo_nombre
-            except Exception as e:
-                archivo_renombrado = f"Error al renombrar: {str(e)}"
-            
-            resultados.append({
-                "archivo_original": os.path.basename(archivo),
-                "archivo_renombrado": archivo_renombrado,
-                "titulo": metadata['titulo'],
-                "artistas": metadata['artistas'],
-                "duracion": f"{metadata['duracion']} segundos"
-            })
-            
-            # Rate limit: no más de 3 canciones por segundo
+            os.rename(archivo, nuevo_path)
+            resultado_texto.insert(tk.END, f"✓ {os.path.basename(archivo)} -> {nuevo_nombre}\n")
+            ventana.update()
             time.sleep(1/3)
-        
         except Exception as e:
-            resultados.append({
-                "archivo_original": os.path.basename(archivo),
-                "archivo_renombrado": "No renombrado (error)",
-                "titulo": f"Error: {str(e)}",
-                "artistas": "",
-                "duracion": ""
-            })
-    
-    # Mostrar resultados
-    resultado_texto.delete("1.0", tk.END)
-    resultado_texto.insert(tk.END, f"Se analizaron {len(archivos_audio)} archivos.\n\n")
-    for res in resultados:
-        resultado_texto.insert(tk.END, f"Archivo original: {res['archivo_original']}\n")
-        resultado_texto.insert(tk.END, f"Archivo renombrado: {res['archivo_renombrado']}\n")
-        resultado_texto.insert(tk.END, f"Título: {res['titulo']}\n")
-        if res['artistas']:
-            resultado_texto.insert(tk.END, f"Artista(s): {res['artistas']}\n")
-        if res['duracion']:
-            resultado_texto.insert(tk.END, f"Duración: {res['duracion']}\n")
-        resultado_texto.insert(tk.END, "\n")
+            resultado_texto.insert(tk.END, f"✗ Error: {str(e)}\n")
 
+def descargar_musica():
+    global descarga_cancelada
+    descarga_cancelada = False
+    boton_cancelar.config(state=tk.NORMAL)
+    thread = threading.Thread(target=ventana_descarga)
+    thread.daemon = True
+    thread.start()
 
-def descargar_musica_thread():
-    """Ejecutar descarga de música en thread para no bloquear la UI"""
-    global carpeta_seleccionada
+def cancelar_descarga():
+    global descarga_cancelada
+    descarga_cancelada = True
+    resultado_texto.insert(tk.END, "\n⚠ Cancelando descarga... (se detendrá después de la canción actual)\n")
+    ventana.update()
+    # El botón se deshabilitará desde descargar_ejecutar al terminar
 
-    if not carpeta_seleccionada:
-        messagebox.showerror("Error", "No hay carpeta seleccionada")
-        return
+def ventana_descarga():
+    global carpeta_seleccionada, descarga_cancelada
 
-    # Pedir información al usuario
-    ventana_descarga = tk.Toplevel(ventana)
-    ventana_descarga.title("Descargar Música")
-    ventana_descarga.geometry("700x800")
-    ventana_descarga.resizable(False, False)
+    nueva = tk.Toplevel(ventana)
+    nueva.title("Descargar Música")
+    nueva.geometry("700x700")
+    nueva.minsize(500, 400)
+    nueva.configure(bg="#1e1e1e")
+    nueva.protocol("WM_DELETE_WINDOW", lambda: cancelar_descarga() or nueva.destroy())
 
-    # Título
-    titulo_ventana = tk.Label(
-        ventana_descarga,
-        text="Descargar Música de YouTube",
-        font=("Arial", 14, "bold")
-    )
-    titulo_ventana.pack(pady=15)
+    # Canvas + Scrollbar
+    canvas = tk.Canvas(nueva, bg="#1e1e1e", highlightthickness=0)
+    scrollbar = ttk.Scrollbar(nueva, orient="vertical", command=canvas.yview)
+    scrollable_frame = tk.Frame(canvas, bg="#1e1e1e")
 
-    # Frame para género
-    frame_genero = tk.Frame(ventana_descarga)
-    frame_genero.pack(pady=10, padx=10, fill=tk.X)
+    scrollable_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+    canvas.configure(yscrollcommand=scrollbar.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    scrollbar.pack(side="right", fill="y")
 
-    label_genero = tk.Label(
-        frame_genero,
-        text="1. Selecciona Géneros:",
-        font=("Arial", 11, "bold")
-    )
-    label_genero.pack(anchor=tk.W)
+    def _on_mousewheel(event):
+        canvas.yview_scroll(int(-1*(event.delta/120)), "units")
+    canvas.bind_all("<MouseWheel>", _on_mousewheel)
 
-    # Canvas con scrollbar para géneros
-    canvas_generos = tk.Canvas(frame_genero, height=80)
-    scrollbar_generos = tk.Scrollbar(frame_genero, orient="vertical", command=canvas_generos.yview)
-    scrollable_frame_generos = tk.Frame(canvas_generos)
+    # ========== CONTENIDO ==========
+    # Géneros
+    tk.Label(scrollable_frame, text="Selecciona Géneros", font=("Segoe UI", 14, "bold"),
+             fg="white", bg="#1e1e1e").pack(pady=10)
 
-    scrollable_frame_generos.bind(
-        "<Configure>",
-        lambda e: canvas_generos.configure(scrollregion=canvas_generos.bbox("all"))
-    )
+    frame_generos = tk.Frame(scrollable_frame, bg="#1e1e1e")
+    frame_generos.pack()
 
-    canvas_generos.create_window((0, 0), window=scrollable_frame_generos, anchor="nw")
-    canvas_generos.configure(yscrollcommand=scrollbar_generos.set)
-
-    canvas_generos.pack(side="left", fill="both", expand=True)
-    scrollbar_generos.pack(side="right", fill="y")
-
-    # Variables para checkboxes de géneros
     generos_vars = {}
-    generos_checkboxes = {}
-
-    # Crear checkboxes para géneros
-    row = 0
-    col = 0
-    for genero in GENEROS_ARTISTAS.keys():
-        generos_vars[genero] = tk.BooleanVar()
-        checkbox = tk.Checkbutton(
-            scrollable_frame_generos,
-            text=genero,
-            variable=generos_vars[genero],
-            font=("Arial", 9)
-        )
-        checkbox.grid(row=row, column=col, sticky="w", padx=5, pady=2)
-        generos_checkboxes[genero] = checkbox
-
+    row, col = 0, 0
+    for genero in GENEROS:
+        var = tk.BooleanVar()
+        generos_vars[genero] = var
+        cb = tk.Checkbutton(frame_generos, text=genero, variable=var,
+                            bg="#1e1e1e", fg="white", selectcolor="#1e1e1e")
+        cb.grid(row=row, column=col, sticky="w", padx=5, pady=5)
         col += 1
-        if col > 2:  # 3 columnas
+        if col > 2:
             col = 0
             row += 1
 
-    # Frame para artistas seleccionados
-    frame_artistas_seleccionados = tk.Frame(ventana_descarga)
-    frame_artistas_seleccionados.pack(pady=10, padx=10, fill=tk.BOTH)
+    # Lista de artistas
+    tk.Label(scrollable_frame, text="Artistas disponibles (selecciona los que quieras)",
+             font=("Segoe UI", 11), fg="white", bg="#1e1e1e").pack(pady=(10, 0))
 
-    label_artistas_seleccionados = tk.Label(
-        frame_artistas_seleccionados,
-        text="2. Artistas Seleccionados:",
-        font=("Arial", 11, "bold")
-    )
-    label_artistas_seleccionados.pack(anchor=tk.W)
+    frame_lista = tk.Frame(scrollable_frame, bg="#1e1e1e")
+    frame_lista.pack(pady=5, fill="x", padx=10)
 
-    # Listbox para artistas seleccionados
-    listbox_artistas_seleccionados = tk.Listbox(
-        frame_artistas_seleccionados,
-        height=8,
-        font=("Arial", 10),
-        bg="#e8f5e8"
-    )
-    listbox_artistas_seleccionados.pack(fill=tk.BOTH, expand=True, pady=5)
+    scroll_lista = tk.Scrollbar(frame_lista)
+    scroll_lista.pack(side=tk.RIGHT, fill=tk.Y)
 
-    scrollbar_artistas_sel = tk.Scrollbar(frame_artistas_seleccionados, command=listbox_artistas_seleccionados.yview)
-    scrollbar_artistas_sel.pack(side=tk.RIGHT, fill=tk.Y)
-    listbox_artistas_seleccionados.config(yscrollcommand=scrollbar_artistas_sel.set)
+    lista_artistas = tk.Listbox(frame_lista, width=70, height=10, selectmode=tk.EXTENDED,
+                                yscrollcommand=scroll_lista.set, bg="#2a2a2a", fg="white",
+                                selectbackground="#3b82f6")
+    lista_artistas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    scroll_lista.config(command=lista_artistas.yview)
 
-    # Botón para agregar artistas de géneros seleccionados
-    def agregar_artistas_de_generos():
-        listbox_artistas_seleccionados.delete(0, tk.END)
+    def cargar_artistas():
+        lista_artistas.delete(0, tk.END)
         artistas_agregados = set()
-
         for genero, var in generos_vars.items():
             if var.get():
-                artistas = GENEROS_ARTISTAS[genero]
+                lista_artistas.insert(tk.END, f"=== {genero} ===")
+                artistas = obtener_top_artistas(genero)
                 for artista in artistas:
                     if artista not in artistas_agregados:
-                        listbox_artistas_seleccionados.insert(tk.END, artista)
+                        lista_artistas.insert(tk.END, artista)
                         artistas_agregados.add(artista)
 
-    boton_agregar_artistas = tk.Button(
-        frame_artistas_seleccionados,
-        text="Agregar Artistas de Géneros Seleccionados",
-        command=agregar_artistas_de_generos,
-        bg="#2196F3",
-        fg="white",
-        font=("Arial", 9)
-    )
-    boton_agregar_artistas.pack(pady=5)
+    tk.Button(scrollable_frame, text="🔍 Buscar Top Artistas", command=cargar_artistas,
+              bg="#3b82f6", fg="white", relief="flat", cursor="hand2").pack(pady=5)
 
-    # Frame para búsqueda adicional
-    frame_busqueda_adicional = tk.Frame(ventana_descarga)
-    frame_busqueda_adicional.pack(pady=10, padx=10, fill=tk.X)
+    # Canciones específicas
+    tk.Label(scrollable_frame, text="Canciones específicas (una por línea)",
+             font=("Segoe UI", 11), fg="white", bg="#1e1e1e").pack(pady=(10, 0))
+    tk.Label(scrollable_frame, text="Ejemplo: Queen - Bohemian Rhapsody", fg="#9ca3af",
+             bg="#1e1e1e", font=("Segoe UI", 9)).pack()
 
-    label_busqueda_adicional = tk.Label(
-        frame_busqueda_adicional,
-        text="3. Agregar Artista Específico:",
-        font=("Arial", 11, "bold")
-    )
-    label_busqueda_adicional.pack(anchor=tk.W)
+    text_canciones = tk.Text(scrollable_frame, height=6, width=70, bg="#2a2a2a", fg="white")
+    text_canciones.pack(pady=5, padx=10, fill="x")
 
-    entry_artista_adicional = tk.Entry(
-        frame_busqueda_adicional,
-        width=40,
-        font=("Arial", 10)
-    )
-    entry_artista_adicional.pack(fill=tk.X, pady=5)
+    # Formato
+    tk.Label(scrollable_frame, text="Formato", font=("Segoe UI", 11),
+             fg="white", bg="#1e1e1e").pack(pady=(10, 0))
+    formato_var = tk.StringVar(value="mp3")
+    frame_formato = tk.Frame(scrollable_frame, bg="#1e1e1e")
+    frame_formato.pack()
+    for fmt, texto in [("mp3", "MP3"), ("flac", "FLAC"), ("wav", "WAV")]:
+        tk.Radiobutton(frame_formato, text=texto, variable=formato_var, value=fmt,
+                       bg="#1e1e1e", fg="white", selectcolor="#1e1e1e").pack(side=tk.LEFT, padx=10)
 
-    def agregar_artista_especifico():
-        artista = entry_artista_adicional.get().strip()
-        if artista and artista not in [listbox_artistas_seleccionados.get(i) for i in range(listbox_artistas_seleccionados.size())]:
-            listbox_artistas_seleccionados.insert(tk.END, artista)
-            entry_artista_adicional.delete(0, tk.END)
-
-    boton_agregar_especifico = tk.Button(
-        frame_busqueda_adicional,
-        text="Agregar Artista",
-        command=agregar_artista_especifico,
-        bg="#FF9800",
-        fg="white",
-        font=("Arial", 9)
-    )
-    boton_agregar_especifico.pack(pady=5)
-
-    # Frame para canciones específicas
-    frame_canciones_especificas = tk.Frame(ventana_descarga)
-    frame_canciones_especificas.pack(pady=10, padx=10, fill=tk.X)
-
-    label_canciones_especificas = tk.Label(
-        frame_canciones_especificas,
-        text="4. Canciones Específicas (opcional):",
-        font=("Arial", 11, "bold")
-    )
-    label_canciones_especificas.pack(anchor=tk.W)
-
-    label_ejemplo = tk.Label(
-        frame_canciones_especificas,
-        text="Ej: 'The Beatles - Yesterday', 'Queen - Bohemian Rhapsody'",
-        font=("Arial", 8),
-        fg="#666"
-    )
-    label_ejemplo.pack(anchor=tk.W)
-
-    text_canciones_especificas = tk.Text(
-        frame_canciones_especificas,
-        height=4,
-        font=("Arial", 9),
-        bg="#fff9e6"
-    )
-    text_canciones_especificas.pack(fill=tk.X, pady=5)
-
-    # Frame para cantidad
-    frame_cantidad = tk.Frame(ventana_descarga)
-    frame_cantidad.pack(pady=10, padx=10, fill=tk.X)
-
-    label_cantidad = tk.Label(
-        frame_cantidad,
-        text="5. Canciones por Artista:",
-        font=("Arial", 11, "bold")
-    )
-    label_cantidad.pack(anchor=tk.W)
-
+    # Cantidad por artista
+    tk.Label(scrollable_frame, text="Canciones por artista", font=("Segoe UI", 11),
+             fg="white", bg="#1e1e1e").pack(pady=(10, 0))
     cantidad_var = tk.StringVar(value="3")
-    spin_cantidad = tk.Spinbox(
-        frame_cantidad,
-        from_=1,
-        to=20,
-        textvariable=cantidad_var,
-        width=10,
-        font=("Arial", 10)
-    )
-    spin_cantidad.pack(anchor=tk.W, pady=5)
-
-    # Frame para formato
-    frame_formato = tk.Frame(ventana_descarga)
-    frame_formato.pack(pady=10, padx=10, fill=tk.X)
-
-    label_formato = tk.Label(
-        frame_formato,
-        text="6. Formato de Descarga:",
-        font=("Arial", 11, "bold")
-    )
-    label_formato.pack(anchor=tk.W)
-
-    formato_var = tk.StringVar(value="flac")
-
-    radio_wav = tk.Radiobutton(
-        frame_formato,
-        text="WAV - Mejor calidad (sin compresión)",
-        variable=formato_var,
-        value="wav",
-        font=("Arial", 10)
-    )
-    radio_wav.pack(anchor=tk.W, pady=2)
-
-    radio_flac = tk.Radiobutton(
-        frame_formato,
-        text="FLAC - Comprimido sin pérdida (recomendado)",
-        variable=formato_var,
-        value="flac",
-        font=("Arial", 10)
-    )
-    radio_flac.pack(anchor=tk.W, pady=2)
-
-    radio_mp3 = tk.Radiobutton(
-        frame_formato,
-        text="MP3 - Comprimido con pérdida (más pequeño)",
-        variable=formato_var,
-        value="mp3",
-        font=("Arial", 10)
-    )
-    radio_mp3.pack(anchor=tk.W, pady=2)
+    tk.Spinbox(scrollable_frame, from_=1, to=20, textvariable=cantidad_var,
+               width=5, bg="#2a2a2a", fg="white", buttonbackground="#3b82f6").pack()
 
     def iniciar_descarga():
-        # Obtener artistas seleccionados
-        artistas_seleccionados = []
-        for i in range(listbox_artistas_seleccionados.size()):
-            artistas_seleccionados.append(listbox_artistas_seleccionados.get(i))
+        seleccionados = []
+        for idx in lista_artistas.curselection():
+            artista = lista_artistas.get(idx)
+            if not artista.startswith("==="):
+                seleccionados.append(artista)
 
-        # Obtener canciones específicas
-        canciones_especificas = []
-        texto_canciones = text_canciones_especificas.get("1.0", tk.END).strip()
-        if texto_canciones:
-            for linea in texto_canciones.split('\n'):
+        canciones = []
+        texto = text_canciones.get("1.0", tk.END).strip()
+        if texto:
+            for linea in texto.split("\n"):
                 linea = linea.strip()
                 if linea:
-                    canciones_especificas.append(linea)
+                    canciones.append(linea)
 
-        cantidad = spin_cantidad.get()
-        formato = formato_var.get()
-
-        if not artistas_seleccionados and not canciones_especificas:
-            messagebox.showerror("Error", "Por favor selecciona al menos un artista o agrega canciones específicas")
+        if not seleccionados and not canciones:
+            messagebox.showwarning("Sin selección", "Selecciona al menos un artista o ingresa canciones específicas")
             return
 
-        ventana_descarga.destroy()
-
-        # Ejecutar descarga en thread
-        thread = threading.Thread(
-            target=descargar_musica_ejecutar,
-            args=(artistas_seleccionados, canciones_especificas, cantidad, formato)
-        )
+        nueva.destroy()
+        thread = threading.Thread(target=descargar_ejecutar,
+                                  args=(seleccionados, canciones, cantidad_var.get(), formato_var.get()))
         thread.daemon = True
         thread.start()
 
-    boton_descargar_ok = tk.Button(
-        ventana_descarga,
-        text="Descargar Música",
-        command=iniciar_descarga,
-        height=2,
-        width=25,
-        bg="#4CAF50",
-        fg="white",
-        font=("Arial", 11, "bold")
-    )
-    boton_descargar_ok.pack(pady=15)
+    tk.Button(scrollable_frame, text="⬇ Descargar", command=iniciar_descarga,
+              bg="#22c55e", fg="white", relief="flat", cursor="hand2",
+              height=2, width=20, font=("Segoe UI", 11, "bold")).pack(pady=20)
 
-
-def descargar_musica_ejecutar(artistas_seleccionados, canciones_especificas, cantidad, formato):
-    """Descargar música desde YouTube usando yt-dlp con múltiples artistas y canciones específicas"""
-    global carpeta_seleccionada
+def descargar_ejecutar(artistas, canciones_especificas, cantidad, formato):
+    global carpeta_seleccionada, descarga_cancelada
 
     resultado_texto.delete("1.0", tk.END)
-    resultado_texto.insert(tk.END, f"Descargando música...\n")
-    resultado_texto.insert(tk.END, f"Artistas seleccionados: {len(artistas_seleccionados)}\n")
-    resultado_texto.insert(tk.END, f"Canciones específicas: {len(canciones_especificas)}\n")
-    resultado_texto.insert(tk.END, f"Canciones por artista: {cantidad}\n")
-    resultado_texto.insert(tk.END, f"Formato: {formato.upper()}\n")
-    resultado_texto.insert(tk.END, "=" * 50 + "\n\n")
-    ventana.update()
+    resultado_texto.insert(tk.END, "Iniciando descargas...\n\n")
 
     try:
         cantidad = int(cantidad)
     except:
         cantidad = 3
 
-    total_descargas = 0
-
-    # Configurar opciones de descarga
-    opciones_audio = {
+    opciones = {
         "format": "bestaudio/best",
-        "postprocessors": [],
-        "quiet": False,
-        "no_warnings": False,
+        "postprocessors": [{
+            "key": "FFmpegExtractAudio",
+            "preferredcodec": formato,
+            "preferredquality": "192",
+        }],
         "outtmpl": os.path.join(carpeta_seleccionada, "%(uploader)s - %(title)s.%(ext)s"),
-        "socket_timeout": 30,
     }
 
-    # Configurar post-procesamiento según el formato
-    if formato == "wav":
-        opciones_audio["postprocessors"] = [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "wav",
-            "preferredquality": "192",
-        }]
-    elif formato == "flac":
-        opciones_audio["postprocessors"] = [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "flac",
-            "preferredquality": "192",
-        }]
-    elif formato == "mp3":
-        opciones_audio["postprocessors"] = [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "mp3",
-            "preferredquality": "192",
-        }]
-
-    # Descargar canciones específicas primero
-    if canciones_especificas:
-        resultado_texto.insert(tk.END, f"Descargando {len(canciones_especificas)} canciones específicas...\n")
+    # Canciones específicas
+    for cancion in canciones_especificas:
+        if descarga_cancelada:
+            resultado_texto.insert(tk.END, "\nDescarga cancelada por el usuario.\n")
+            break
+        try:
+            resultado_texto.insert(tk.END, f"Descargando: {cancion}\n")
+            ventana.update()
+            with yt_dlp.YoutubeDL(opciones) as ydl:
+                ydl.extract_info(f"ytsearch:{cancion}", download=True)
+            resultado_texto.insert(tk.END, f"✓ {cancion}\n\n")
+        except Exception as e:
+            resultado_texto.insert(tk.END, f"✗ Error: {cancion} -> {str(e)}\n")
         ventana.update()
 
-        for cancion in canciones_especificas:
-            try:
-                resultado_texto.insert(tk.END, f"Buscando: {cancion}\n")
-                ventana.update()
-
-                with yt_dlp.YoutubeDL(opciones_audio) as ydl:
-                    info = ydl.extract_info(f"ytsearch:{cancion}", download=True)
-
-                total_descargas += 1
-                resultado_texto.insert(tk.END, f"✓ {cancion}\n")
-
-            except Exception as e:
-                resultado_texto.insert(tk.END, f"✗ Error con '{cancion}': {str(e)[:50]}...\n")
-
-            time.sleep(1)  # Rate limit
-
-    # Descargar música de artistas seleccionados
-    if artistas_seleccionados:
-        resultado_texto.insert(tk.END, f"\nDescargando música de {len(artistas_seleccionados)} artistas...\n")
+    # Artistas
+    for artista in artistas:
+        if descarga_cancelada:
+            resultado_texto.insert(tk.END, "\nDescarga cancelada por el usuario.\n")
+            break
+        try:
+            resultado_texto.insert(tk.END, f"Buscando {cantidad} canciones de {artista}\n")
+            ventana.update()
+            with yt_dlp.YoutubeDL(opciones) as ydl:
+                ydl.extract_info(f"ytsearch{cantidad}:{artista}", download=True)
+            resultado_texto.insert(tk.END, f"✓ Descargado: {artista}\n\n")
+        except Exception as e:
+            resultado_texto.insert(tk.END, f"✗ Error: {artista} -> {str(e)}\n")
         ventana.update()
+        time.sleep(1)
 
-        for artista in artistas_seleccionados:
-            try:
-                resultado_texto.insert(tk.END, f"\nBuscando {cantidad} canciones de: {artista}\n")
-                ventana.update()
+    if not descarga_cancelada:
+        resultado_texto.insert(tk.END, "\nDescarga completada.\n")
+    else:
+        resultado_texto.insert(tk.END, "\nDescarga cancelada.\n")
 
-                url_busqueda = f"ytsearch{cantidad}:{artista}"
-
-                with yt_dlp.YoutubeDL(opciones_audio) as ydl:
-                    info = ydl.extract_info(url_busqueda, download=True)
-
-                total_descargas += cantidad
-                resultado_texto.insert(tk.END, f"✓ {cantidad} canciones de {artista}\n")
-
-            except Exception as e:
-                resultado_texto.insert(tk.END, f"✗ Error con '{artista}': {str(e)[:50]}...\n")
-
-            time.sleep(1)  # Rate limit
-
-    resultado_texto.insert(tk.END, f"\n{'='*50}\n")
-    resultado_texto.insert(tk.END, f"✓ Descarga completada!\n")
-    resultado_texto.insert(tk.END, f"Total de archivos descargados: {total_descargas}\n")
-    resultado_texto.insert(tk.END, f"Ubicación: {carpeta_seleccionada}\n")
-    resultado_texto.insert(tk.END, f"Formato: {formato.upper()}\n")
-
-    ventana.update()
-
-
-def descargar_musica():
-    """Iniciar descarga de música"""
-    thread = threading.Thread(target=descargar_musica_thread)
-    thread.daemon = True
-    thread.start()
-
+    # Al terminar (cancelado o no), deshabilitar botón cancelar
+    boton_cancelar.config(state=tk.DISABLED)
+    descarga_cancelada = False
 
 # =========================
-# UI
+# CONSTRUCCIÓN DE LA UI PRINCIPAL
 # =========================
 
 ventana = tk.Tk()
-
 ventana.title("Music Downloader")
+ventana.geometry("1000x720")
+ventana.configure(bg="#121212")
+ventana.minsize(900, 650)
 
-ventana.geometry("800x600")
+# Colores y estilos
+COLOR_FONDO = "#121212"
+COLOR_FRAME = "#1e1e1e"
+COLOR_AZUL = "#3b82f6"
+COLOR_VERDE = "#22c55e"
+COLOR_NARANJA = "#f59e0b"
+COLOR_TEXTO = "#ffffff"
+COLOR_SUBTEXTO = "#9ca3af"
 
-# Título
-titulo = tk.Label(
-    ventana,
-    text="Gestor de Descargas y Renombrado de Música",
-    font=("Arial", 18, "bold")
-)
-titulo.pack(pady=15)
+style = ttk.Style()
+style.theme_use("clam")
+style.configure("Vertical.TScrollbar", background="#2a2a2a", troughcolor="#1e1e1e",
+                bordercolor="#1e1e1e", arrowcolor="white")
 
-# Frame para botón de seleccionar
-frame_seleccionar = tk.Frame(ventana)
-frame_seleccionar.pack(pady=10)
+# Header
+header = tk.Frame(ventana, bg=COLOR_FRAME, height=100)
+header.pack(fill="x")
+titulo = tk.Label(header, text="Music Downloader", font=("Segoe UI", 22, "bold"),
+                  fg=COLOR_TEXTO, bg=COLOR_FRAME)
+titulo.pack(pady=(18, 5))
+subtitulo = tk.Label(header, text="Renombra canciones automáticamente y descarga música desde YouTube",
+                     font=("Segoe UI", 11), fg=COLOR_SUBTEXTO, bg=COLOR_FRAME)
+subtitulo.pack()
 
-boton_seleccionar = tk.Button(
-    frame_seleccionar,
-    text="Seleccionar Carpeta",
-    command=seleccionar_carpeta,
-    height=2,
-    width=20,
-    bg="#2196F3",
-    fg="white",
-    font=("Arial", 11)
-)
-boton_seleccionar.pack()
+# Contenedor principal
+contenedor = tk.Frame(ventana, bg=COLOR_FONDO)
+contenedor.pack(fill="both", expand=True, padx=20, pady=20)
 
-# Label para mostrar la ruta actual
-ruta_label = tk.Label(
-    ventana,
-    text="No hay carpeta seleccionada",
-    font=("Arial", 11),
-    fg="#555555"
-)
-ruta_label.pack(pady=10)
+# Panel izquierdo
+panel_izquierdo = tk.Frame(contenedor, bg=COLOR_FRAME, width=280)
+panel_izquierdo.pack(side="left", fill="y", padx=(0, 15))
+panel_izquierdo.pack_propagate(False)
 
-# Frame para botones de acción
-frame_acciones = tk.Frame(ventana)
-frame_acciones.pack(pady=15)
+label_panel = tk.Label(panel_izquierdo, text="Opciones", font=("Segoe UI", 15, "bold"),
+                       fg=COLOR_TEXTO, bg=COLOR_FRAME)
+label_panel.pack(pady=(20, 15))
 
-# Botón para renombrar
-boton_renombrar = tk.Button(
-    frame_acciones,
-    text="Renombrar Canciones",
-    command=renombrar_canciones,
-    height=2,
-    width=20,
-    bg="#FF9800",
-    fg="white",
-    font=("Arial", 11),
-    state=tk.DISABLED
-)
-boton_renombrar.pack(side=tk.LEFT, padx=10)
+boton_seleccionar = tk.Button(panel_izquierdo, text="📁 Seleccionar Carpeta", command=seleccionar_carpeta,
+                              bg=COLOR_AZUL, fg="white", activebackground="#2563eb", activeforeground="white",
+                              relief="flat", cursor="hand2", font=("Segoe UI", 11, "bold"), height=2)
+boton_seleccionar.pack(fill="x", padx=20, pady=10)
 
-# Botón para descargar
-boton_descargar = tk.Button(
-    frame_acciones,
-    text="Descargar Música",
-    command=descargar_musica,
-    height=2,
-    width=20,
-    bg="#4CAF50",
-    fg="white",
-    font=("Arial", 11),
-    state=tk.DISABLED
-)
-boton_descargar.pack(side=tk.LEFT, padx=10)
+ruta_frame = tk.Frame(panel_izquierdo, bg="#181818")
+ruta_frame.pack(fill="x", padx=20, pady=10)
+ruta_titulo = tk.Label(ruta_frame, text="Carpeta actual", font=("Segoe UI", 10, "bold"),
+                       fg=COLOR_SUBTEXTO, bg="#181818")
+ruta_titulo.pack(anchor="w", padx=10, pady=(10, 0))
+ruta_label = tk.Label(ruta_frame, text="No hay carpeta seleccionada", wraplength=220, justify="left",
+                      font=("Segoe UI", 9), fg="white", bg="#181818")
+ruta_label.pack(anchor="w", padx=10, pady=(5, 10))
 
-# Área de texto para resultados
-resultado_texto = tk.Text(
-    ventana,
-    width=95,
-    height=20,
-    font=("Courier", 9)
-)
+boton_renombrar = tk.Button(panel_izquierdo, text="🎵 Renombrar Canciones", command=renombrar_canciones,
+                            state=tk.DISABLED, bg=COLOR_NARANJA, fg="white", activebackground="#d97706",
+                            activeforeground="white", relief="flat", cursor="hand2",
+                            font=("Segoe UI", 11, "bold"), height=2)
+boton_renombrar.pack(fill="x", padx=20, pady=10)
 
-resultado_texto.pack(pady=10, padx=5)
+boton_descargar = tk.Button(panel_izquierdo, text="⬇ Descargar Música", command=descargar_musica,
+                            state=tk.DISABLED, bg=COLOR_VERDE, fg="white", activebackground="#16a34a",
+                            activeforeground="white", relief="flat", cursor="hand2",
+                            font=("Segoe UI", 11, "bold"), height=2)
+boton_descargar.pack(fill="x", padx=20, pady=10)
 
-# Scrollbar para el texto
-scrollbar = tk.Scrollbar(resultado_texto)
-scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-resultado_texto.config(yscrollcommand=scrollbar.set)
-scrollbar.config(command=resultado_texto.yview)
+# Botón Cancelar Descarga
+boton_cancelar = tk.Button(panel_izquierdo, text="❌ Cancelar Descarga", command=cancelar_descarga,
+                           state=tk.DISABLED, bg="#dc2626", fg="white", activebackground="#b91c1c",
+                           activeforeground="white", relief="flat", cursor="hand2",
+                           font=("Segoe UI", 11, "bold"), height=2)
+boton_cancelar.pack(fill="x", padx=20, pady=10)
+
+info_frame = tk.Frame(panel_izquierdo, bg="#181818")
+info_frame.pack(fill="x", padx=20, pady=20)
+info_label = tk.Label(info_frame, text=("• Soporta MP3, WAV, FLAC\n"
+                                        "• Descarga automática\n"
+                                        "• Renombrado inteligente\n"
+                                        "• Integración con MusicBrainz\n"
+                                        "• Integración con AcoustID"),
+                      justify="left", font=("Segoe UI", 9), fg="#d1d5db", bg="#181818")
+info_label.pack(padx=12, pady=12, anchor="w")
+
+# Panel derecho (log)
+panel_derecho = tk.Frame(contenedor, bg=COLOR_FRAME)
+panel_derecho.pack(side="right", fill="both", expand=True)
+
+label_logs = tk.Label(panel_derecho, text="Actividad", font=("Segoe UI", 15, "bold"),
+                      fg=COLOR_TEXTO, bg=COLOR_FRAME)
+label_logs.pack(anchor="w", padx=20, pady=(20, 10))
+
+frame_texto = tk.Frame(panel_derecho, bg=COLOR_FRAME)
+frame_texto.pack(fill="both", expand=True, padx=20, pady=(0, 20))
+
+resultado_texto = tk.Text(frame_texto, bg="#0f0f0f", fg="#e5e7eb", insertbackground="white",
+                          relief="flat", font=("Consolas", 10), wrap="word", padx=15, pady=15)
+resultado_texto.pack(side="left", fill="both", expand=True)
+
+scroll_texto = ttk.Scrollbar(frame_texto, orient="vertical", command=resultado_texto.yview)
+scroll_texto.pack(side="right", fill="y")
+resultado_texto.config(yscrollcommand=scroll_texto.set)
+
+# Mensaje inicial
+resultado_texto.insert(tk.END, "Music Downloader iniciado correctamente.\n\n")
+resultado_texto.insert(tk.END, "1. Selecciona una carpeta.\n")
+resultado_texto.insert(tk.END, "2. Renombra canciones automáticamente.\n")
+resultado_texto.insert(tk.END, "3. Descarga música desde YouTube.\n")
 
 ventana.mainloop()
